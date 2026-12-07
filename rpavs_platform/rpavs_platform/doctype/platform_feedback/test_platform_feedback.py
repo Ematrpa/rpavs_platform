@@ -130,3 +130,65 @@ class TestPlatformFeedback(IntegrationTestCase):
         doc.reload()
         self.assertEqual(doc.status, "Under Review")
         self.assertEqual(doc.submitted_by, SUPERVISOR)
+
+
+def png_bytes():
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (4, 4), "red").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+class TestFeedbackImages(IntegrationTestCase):
+    """rpavs_platform.api.feedback.attach_image, as upload_file(method=...) calls it."""
+
+    def setUp(self):
+        make_user(SUPERVISOR, "Client Supervisor")
+        make_user(OTHER_SUPERVISOR, "Client Supervisor")
+        make_employee(SUPERVISOR, company="_Test Company")
+        frappe.set_user(SUPERVISOR)
+        self.feedback = new_feedback()
+
+    def tearDown(self):
+        frappe.set_user("Administrator")
+        frappe.local.uploaded_file = None
+        frappe.local.uploaded_filename = None
+
+    def attach(self, content=None, filename="screen.png", feedback=None):
+        from rpavs_platform.api.feedback import attach_image
+
+        frappe.form_dict.feedback = feedback or self.feedback.name
+        frappe.local.uploaded_file = png_bytes() if content is None else content
+        frappe.local.uploaded_filename = filename
+        return attach_image()
+
+    def test_submitter_can_attach_a_private_image(self):
+        result = self.attach()
+
+        file = frappe.get_doc("File", result["name"])
+        self.assertEqual((file.attached_to_doctype, file.attached_to_name), ("Platform Feedback", self.feedback.name))
+        self.assertTrue(file.is_private)
+
+    def test_other_user_cannot_attach(self):
+        frappe.set_user(OTHER_SUPERVISOR)
+        self.assertRaises(frappe.PermissionError, self.attach)
+
+    def test_non_image_is_rejected(self):
+        self.assertRaises(frappe.ValidationError, self.attach, content=b"%PDF-1.4 not an image", filename="doc.pdf")
+
+    def test_image_bytes_must_match_name(self):
+        self.assertRaises(frappe.ValidationError, self.attach, filename="screen.gif")
+
+    def test_only_while_new(self):
+        frappe.db.set_value("Platform Feedback", self.feedback.name, "status", "Closed")
+        self.assertRaises(frappe.ValidationError, self.attach)
+
+    def test_attachment_limit(self):
+        from rpavs_platform.api.feedback import MAX_ATTACHMENTS
+
+        for _ in range(MAX_ATTACHMENTS):
+            self.attach()
+        self.assertRaises(frappe.ValidationError, self.attach)
